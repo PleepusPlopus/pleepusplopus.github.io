@@ -22,36 +22,91 @@
   <p>If you found this site, then I don't know what to tell you. This is basically just for me.</p>
 </body>
 
-<div id="player"></div>
+<!-- Chess.com stats widget: paste anywhere inside your page's <body> -->
+<div id="pp-chess"><p class="pp-msg">Loading…</p></div>
+
+<style>
+  /* Everything is scoped to #pp-chess so it won't touch your existing styles.
+     Text color and font are inherited from your page. */
+  #pp-chess { display: flex; gap: 16px; flex-wrap: wrap; --pp-line: #3fa874; --pp-fill: 63,168,116; }
+  #pp-chess .pp-tc { flex: 1 1 260px; background: rgba(128,128,128,.12); border-radius: 10px; padding: 18px; }
+  #pp-chess h3 { margin: 0; font-size: 1rem; font-weight: 600; opacity: .7; }
+  #pp-chess .pp-rating { font-size: 2.4rem; margin: 2px 0 10px; }
+  #pp-chess svg { width: 100%; height: 110px; display: block; }
+  #pp-chess .pp-sub { font-size: .75rem; opacity: .65; margin: 14px 0 6px; }
+  #pp-chess .pp-heat { display: grid; grid-template-rows: repeat(7, 1fr); grid-auto-flow: column; gap: 3px; }
+  #pp-chess .pp-heat div { aspect-ratio: 1; border-radius: 2px; background: rgba(128,128,128,.25); }
+  #pp-chess .pp-msg { opacity: .65; font-size: .85rem; }
+</style>
 
 <script>
-async function loadPlayer(username) {
-  const base = "https://api.chess.com/pub/player/" + username.toLowerCase();
+(function () {
+  const USER = "pleepusplopus";
+  const API = "https://api.chess.com/pub/player/" + USER;
+  const CLASSES = [["bullet", "Bullet"], ["blitz", "Blitz"], ["rapid", "Rapid"]];
+  const DAY = 86400, NOW = Math.floor(Date.now() / 1000);
+  const root = document.getElementById("pp-chess");
 
-  try {
-    const [profileRes, statsRes] = await Promise.all([
-      fetch(base),
-      fetch(base + "/stats"),
-    ]);
-
-    if (!profileRes.ok) throw new Error("Player not found");
-
-    const profile = await profileRes.json();
-    const stats = await statsRes.json();
-
-    document.getElementById("player").innerHTML = `
-      <img src="${profile.avatar || ""}" width="64" alt="">
-      <h2>${profile.username}</h2>
-      <p>Rapid: ${stats.chess_rapid?.last?.rating ?? "N/A"}</p>
-      <p>Blitz: ${stats.chess_blitz?.last?.rating ?? "N/A"}</p>
-      <p>Bullet: ${stats.chess_bullet?.last?.rating ?? "N/A"}</p>
-    `;
-  } catch (err) {
-    document.getElementById("player").textContent = err.message;
+  async function loadGames() {
+    const { archives } = await (await fetch(API + "/games/archives")).json();
+    const games = [];
+    // go back month by month until we have 30 days and 30 games per type (max 6 months)
+    for (const url of archives.slice(-6).reverse()) {
+      const { games: g } = await (await fetch(url)).json();
+      games.push(...g);
+      const enough = CLASSES.every(([c]) => games.filter(x => x.time_class === c).length >= 30);
+      if (enough && Math.min(...g.map(x => x.end_time)) < NOW - 30 * DAY) break;
+    }
+    return games.filter(g => g.rules === "chess").sort((a, b) => a.end_time - b.end_time);
   }
-}
 
-loadPlayer("PleepusPlopus");
+  const myRating = g => (g.white.username.toLowerCase() === USER ? g.white : g.black).rating;
+
+  function graph(ratings) {
+    if (ratings.length < 2) return '<p class="pp-msg">Not enough games yet.</p>';
+    const W = 300, H = 110, P = 6;
+    const min = Math.min(...ratings), max = Math.max(...ratings), span = max - min || 1;
+    const pts = ratings.map((r, i) =>
+      `${P + (i / (ratings.length - 1)) * (W - 2 * P)},${H - P - ((r - min) / span) * (H - 2 * P)}`);
+    return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      <polyline points="${pts.join(" ")}" fill="none" stroke="var(--pp-line)" stroke-width="2"
+        stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>
+      <div class="pp-sub">${min} – ${max} over the last ${ratings.length} games</div>`;
+  }
+
+  function heatmap(games) {
+    const counts = {};
+    games.forEach(g => {
+      const k = new Date(g.end_time * 1000).toDateString();
+      counts[k] = (counts[k] || 0) + 1;
+    });
+    const days = [...Array(30)].map((_, i) => new Date((NOW - (29 - i) * DAY) * 1000));
+    const max = Math.max(1, ...days.map(d => counts[d.toDateString()] || 0));
+    const pad = '<div style="visibility:hidden"></div>'.repeat(days[0].getDay()); // align weekdays
+    const cells = days.map(d => {
+      const n = counts[d.toDateString()] || 0;
+      const style = n ? `background:rgba(var(--pp-fill),${0.3 + 0.7 * n / max})` : "";
+      return `<div style="${style}" title="${d.toLocaleDateString()}: ${n} game${n === 1 ? "" : "s"}"></div>`;
+    }).join("");
+    const total = days.reduce((s, d) => s + (counts[d.toDateString()] || 0), 0);
+    return `<div class="pp-sub">${total} games in the last 30 days</div><div class="pp-heat">${pad}${cells}</div>`;
+  }
+
+  (async () => {
+    try {
+      const [stats, games] = await Promise.all([fetch(API + "/stats").then(r => r.json()), loadGames()]);
+      root.innerHTML = CLASSES.map(([c, label]) => {
+        const mine = games.filter(g => g.time_class === c);
+        const rating = stats["chess_" + c]?.last?.rating ?? "–";
+        return `<section class="pp-tc"><h3>${label}</h3><div class="pp-rating">${rating}</div>
+          ${graph(mine.slice(-30).map(myRating))}
+          ${heatmap(mine.filter(g => g.end_time >= NOW - 30 * DAY))}</section>`;
+      }).join("");
+    } catch (e) {
+      root.innerHTML = '<p class="pp-msg">Could not load Chess.com data. Try again in a minute.</p>';
+    }
+  })();
+})();
 </script>
   
 </html>
