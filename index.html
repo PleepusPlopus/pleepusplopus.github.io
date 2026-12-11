@@ -12,14 +12,12 @@
       padding: 0 20px;
       line-height: 1.6;
     }
-    h1 { color: #2a6df4; }
   </style>
 </head>
 <body>
   <h1>PleepusPlopus</h1>
   <p>It is I, the great PleepusPlopus!</p>
-  <h2>Purpose of this site</h2>
-  <p>If you found this site, then I don't know what to tell you. This is basically just for me.</p>
+  <h2>Chess Stuff</h2>
 </body>
 
 <!-- Chess.com stats widget: paste anywhere inside your page's <body> -->
@@ -39,23 +37,50 @@
   #pp-chess .pp-msg { opacity: .65; font-size: .85rem; }
 </style>
 
+<!-- Chess.com stats widget: paste anywhere inside your page's <body> -->
+<div id="pp-chess"><p class="pp-msg">Loading…</p></div>
+
+<style>
+  /* Everything is scoped to #pp-chess so it won't touch your existing styles.
+     Text color and font are inherited from your page. */
+  #pp-chess { display: flex; gap: 16px; flex-wrap: wrap; --pp-line: #3fa874; --pp-fill: 63,168,116; }
+  #pp-chess .pp-tc { flex: 1 1 260px; background: rgba(128,128,128,.12); border-radius: 10px; padding: 18px; }
+  #pp-chess h3 { margin: 0; font-size: 1rem; font-weight: 600; opacity: .7; }
+  #pp-chess .pp-top { display: flex; align-items: baseline; gap: 10px; margin: 2px 0 4px; }
+  #pp-chess .pp-rating { font-size: 2.4rem; }
+  #pp-chess .pp-delta { font-size: 1rem; font-weight: 600; }
+  #pp-chess .pp-up { color: #3fa874; }
+  #pp-chess .pp-down { color: #d9534f; }
+  #pp-chess .pp-meta { display: flex; gap: 16px; font-size: .8rem; opacity: .75; margin-bottom: 10px; }
+  #pp-chess .pp-wdl { display: flex; height: 6px; border-radius: 3px; overflow: hidden; gap: 2px; }
+  #pp-chess .pp-wdl span:nth-child(1) { background: var(--pp-line); }
+  #pp-chess .pp-wdl span:nth-child(2) { background: rgba(128,128,128,.55); }
+  #pp-chess .pp-wdl span:nth-child(3) { background: #d9534f; }
+  #pp-chess svg { width: 100%; height: 110px; display: block; }
+  #pp-chess .pp-sub { font-size: .75rem; opacity: .65; margin: 14px 0 6px; }
+  #pp-chess .pp-heat { display: grid; grid-template-columns: repeat(5, 11px); grid-auto-rows: 11px; gap: 3px; }
+  #pp-chess .pp-heat div { border-radius: 2px; background: rgba(128,128,128,.25); }
+  #pp-chess .pp-msg { opacity: .65; font-size: .85rem; }
+</style>
+
 <script>
 (function () {
   const USER = "pleepusplopus";
   const API = "https://api.chess.com/pub/player/" + USER;
   const CLASSES = [["bullet", "Bullet"], ["blitz", "Blitz"], ["rapid", "Rapid"]];
   const DAY = 86400, NOW = Math.floor(Date.now() / 1000);
+  const HEAT_DAYS = 25; // 5 x 5 grid
   const root = document.getElementById("pp-chess");
 
   async function loadGames() {
     const { archives } = await (await fetch(API + "/games/archives")).json();
     const games = [];
-    // go back month by month until we have 30 days and 30 games per type (max 6 months)
+    // go back month by month until we have 25 days and 30 games per type (max 6 months)
     for (const url of archives.slice(-6).reverse()) {
       const { games: g } = await (await fetch(url)).json();
       games.push(...g);
       const enough = CLASSES.every(([c]) => games.filter(x => x.time_class === c).length >= 30);
-      if (enough && Math.min(...g.map(x => x.end_time)) < NOW - 30 * DAY) break;
+      if (enough && Math.min(...g.map(x => x.end_time)) < NOW - HEAT_DAYS * DAY) break;
     }
     return games.filter(g => g.rules === "chess").sort((a, b) => a.end_time - b.end_time);
   }
@@ -70,8 +95,32 @@
       `${P + (i / (ratings.length - 1)) * (W - 2 * P)},${H - P - ((r - min) / span) * (H - 2 * P)}`);
     return `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
       <polyline points="${pts.join(" ")}" fill="none" stroke="var(--pp-line)" stroke-width="2"
-        stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>
-      <div class="pp-sub">${min} – ${max} over the last ${ratings.length} games</div>`;
+        stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>`;
+  }
+
+  // "W", "D" or "L" from my point of view
+  const DRAWS = ["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"];
+  const outcome = g => {
+    const r = (g.white.username.toLowerCase() === USER ? g.white : g.black).result;
+    return r === "win" ? "W" : DRAWS.includes(r) ? "D" : "L";
+  };
+
+  function streak(games) {
+    if (!games.length) return "–";
+    const last = outcome(games[games.length - 1]);
+    let n = 0;
+    for (let i = games.length - 1; i >= 0 && outcome(games[i]) === last; i--) n++;
+    return last + n;
+  }
+
+  function record(games) {
+    if (!games.length) return "";
+    const o = games.map(outcome);
+    const w = o.filter(x => x === "W").length, d = o.filter(x => x === "D").length, l = o.length - w - d;
+    return `<div class="pp-wdl">
+        <span style="flex:${w}"></span><span style="flex:${d}"></span><span style="flex:${l}"></span>
+      </div>
+      <div class="pp-sub" style="margin-top:6px">${w}W ${d}D ${l}L in the last ${o.length} games</div>`;
   }
 
   function heatmap(games) {
@@ -80,16 +129,15 @@
       const k = new Date(g.end_time * 1000).toDateString();
       counts[k] = (counts[k] || 0) + 1;
     });
-    const days = [...Array(30)].map((_, i) => new Date((NOW - (29 - i) * DAY) * 1000));
+    const days = [...Array(HEAT_DAYS)].map((_, i) => new Date((NOW - (HEAT_DAYS - 1 - i) * DAY) * 1000));
     const max = Math.max(1, ...days.map(d => counts[d.toDateString()] || 0));
-    const pad = '<div style="visibility:hidden"></div>'.repeat(days[0].getDay()); // align weekdays
     const cells = days.map(d => {
       const n = counts[d.toDateString()] || 0;
       const style = n ? `background:rgba(var(--pp-fill),${0.3 + 0.7 * n / max})` : "";
       return `<div style="${style}" title="${d.toLocaleDateString()}: ${n} game${n === 1 ? "" : "s"}"></div>`;
     }).join("");
     const total = days.reduce((s, d) => s + (counts[d.toDateString()] || 0), 0);
-    return `<div class="pp-sub">${total} games in the last 30 days</div><div class="pp-heat">${pad}${cells}</div>`;
+    return `<div class="pp-sub">${total} games in the last ${HEAT_DAYS} days</div><div class="pp-heat">${cells}</div>`;
   }
 
   (async () => {
@@ -98,9 +146,19 @@
       root.innerHTML = CLASSES.map(([c, label]) => {
         const mine = games.filter(g => g.time_class === c);
         const rating = stats["chess_" + c]?.last?.rating ?? "–";
-        return `<section class="pp-tc"><h3>${label}</h3><div class="pp-rating">${rating}</div>
-          ${graph(mine.slice(-30).map(myRating))}
-          ${heatmap(mine.filter(g => g.end_time >= NOW - 30 * DAY))}</section>`;
+        const peak = stats["chess_" + c]?.best?.rating ?? "–";
+        const recent = mine.slice(-30);
+        // change = latest rating minus the rating just before the first of these games (if known)
+        const base = mine.length > 30 ? myRating(mine[mine.length - 31]) : recent.length ? myRating(recent[0]) : 0;
+        const delta = recent.length ? myRating(recent[recent.length - 1]) - base : 0;
+        const deltaHtml = recent.length
+          ? `<span class="pp-delta ${delta >= 0 ? "pp-up" : "pp-down"}">${delta >= 0 ? "+" : "−"}${Math.abs(delta)}</span>` : "";
+        return `<section class="pp-tc"><h3>${label}</h3>
+          <div class="pp-top"><span class="pp-rating">${rating}</span>${deltaHtml}</div>
+          <div class="pp-meta"><span>Peak ${peak}</span><span>Streak ${streak(mine)}</span></div>
+          ${graph(recent.map(myRating))}
+          ${record(recent)}
+          ${heatmap(mine.filter(g => g.end_time >= NOW - HEAT_DAYS * DAY))}</section>`;
       }).join("");
     } catch (e) {
       root.innerHTML = '<p class="pp-msg">Could not load Chess.com data. Try again in a minute.</p>';
